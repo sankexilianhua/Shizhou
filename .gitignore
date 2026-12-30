@@ -1,0 +1,16 @@
+data/
+backups/
+__pycache__/
+*.pyc
+build/
+dist/
+.venv/
+.tmp/
+*.sqlite3*
+*.db
+settings.json
+.env
+.env.*
+*.log
+*.zip
+*.exe

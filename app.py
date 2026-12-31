@@ -11,7 +11,7 @@ from datetime import date
 from functools import partial
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QTimer, QLocale, QLockFile, QSize, pyqtSignal
+from PyQt5.QtCore import Qt, QEvent, QPoint, QSettings, QTimer, QLocale, QLockFile, QSize, pyqtSignal
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtGui import QCursor, QKeySequence
 from PyQt5.QtWidgets import (QApplication, QCalendarWidget, QFileDialog, QGridLayout, QMainWindow, QMenu, QMessageBox,
@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import (QApplication, QCalendarWidget, QFileDialog, QGridLa
 
 from store import Store, AREAS, DESK_SLOTS, PERIODS, DAY, span, planned
 from review import ReviewDialog
-from ui import STYLE, Clock, Editor, Elided, ListScroll, Settings, box, label, button, scroll, icon, tag, combo, project_colors
+from ui import STYLE, Clock, DeskPet, Editor, Elided, ListScroll, Settings, box, label, button, scroll, icon, tag, combo, project_colors
 
 
 ROOT = Path(__file__).resolve().parent
@@ -35,6 +35,21 @@ def header(layout, title, actions=()):
     for action in actions:
         line.addWidget(action)
     layout.addWidget(strip)
+
+def calendar_tooltip(tasks, marks, key):
+    roots = {}
+    children = defaultdict(list)
+    for task, mark in zip(tasks, marks):
+        title = mark + ' '.join(task['title'].splitlines())
+        if not planned(task, key):
+            title += '（原计划）'
+        parent = task['parent']
+        if parent and task['parent_title']:
+            roots.setdefault(parent, ' '.join(task['parent_title'].splitlines()))
+            children[parent].append('　' + title)
+        else:
+            roots[task['id']] = title
+    return '\n'.join(line for group, root in roots.items() for line in [root, *children[group]])
 
 
 class TaskFold(QPushButton):
@@ -149,6 +164,8 @@ class Planner(QMainWindow):
                     editor.project.setCurrentText(self.filter_project)
         if editor.exec_():
             self.refresh()
+            if category == 'task' and row is None and editor.saved_key is not None:
+                self.desk.reveal_task(editor.saved_key)
         editor.deleteLater()
 
     def toggle(self, key, target=None):
@@ -296,7 +313,8 @@ class Planner(QMainWindow):
         line.addStretch()
         if self.page == 0:
             for index, name in enumerate(('日', '周', '月')):
-                line.addWidget(button(name, partial(self.change, mode=index), 'primary' if index == self.mode else ''))
+                switch = partial(self.change, mode=index, day=self.today)
+                line.addWidget(button(name, switch, 'primary' if index == self.mode else ''))
         else:
             for name in PERIODS:
                 line.addWidget(button(name, partial(self.change, period=name), 'primary' if name == period else ''))
@@ -340,6 +358,8 @@ class Planner(QMainWindow):
             for column, day in enumerate(week):
                 card, cell = box(margin=6, gap=4, name='today' if day == self.today else 'day')
                 grid.addWidget(card, number, column)
+                if day == self.day:
+                    selected_card = card
                 if month and day.month != start.month:
                     cell.addWidget(label(str(day.day), 'sub'))
                     cell.addStretch()
@@ -353,15 +373,17 @@ class Planner(QMainWindow):
                 marks = [('✓ ' if self.store.done_on(task, key) else '× ' if self.store.skipped_on(task, key)
                           else '□ ' if planned(task, key) else '· ') for task in daily]
                 pending = marks.count('□ ')
-                if daily:
-                    caption += '  ' + ' '.join(mark.strip() + str(marks.count(mark))
-                                               for mark in ('□ ', '× ', '✓ ', '· ') if mark in marks)
+                description = key + ' 计划待办 ' + str(pending) + ' 项'
+                if pending:
+                    caption += '  □' + str(pending)
+                for mark in ('× ', '✓ ', '· '):
+                    if mark in marks:
+                        caption += ' ' + mark.strip() + str(marks.count(mark))
                 date_button = button(caption, open_day, 'small' if month else 'link')
-                date_button.setAccessibleName(key + ' 计划待办 ' + str(pending) + ' 项')
-                if daily:
-                    date_button.setToolTip('\n'.join(mark + task['title'] + ('' if planned(task, key) else '（原计划）')
-                                                     for mark, task in zip(marks, daily)))
+                date_button.setAccessibleName(description)
                 cell.addWidget(date_button)
+                if daily:
+                    date_button.setToolTip(calendar_tooltip(daily, marks, key))
                 limit = 1 if month else 3
                 for item in entries[:limit]:
                     text = ('✓ ' if item['done'] else '') + item['clock'] + '  ' + item['title']
@@ -381,7 +403,11 @@ class Planner(QMainWindow):
                     cell.addWidget(button('＋ 日程', partial(self.edit, 'event', day), 'small'))
                 else:
                     cell.addStretch()
-        layout.addLayout(grid, 2 if not month else 1)
+        if month:
+            scroll(layout, 'month').addLayout(grid)
+            layout.parentWidget().findChild(ListScroll, 'month').reveal(selected_card)
+        else:
+            layout.addLayout(grid, 2)
         footer, line = box(True)
         active = {item['project'] for item in events}
         legend = [name for name in self.projects if name in active]
@@ -468,6 +494,8 @@ class Planner(QMainWindow):
                 muted = done or skipped or historical
                 indent = 18 if task['parent'] in keys else 0
                 row, stack = box(gap=0)
+                if owner is self.desk:
+                    row.setObjectName('desk-task-{}'.format(key))
                 heading, line = box(True, gap=4)
                 metadata, details = box(True, gap=4)
                 stack.addWidget(heading)
@@ -624,34 +652,30 @@ class Desk(QWidget):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.planner = planner
         self.day = planner.today
-        self.setObjectName('base')
+        self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle('拾周 · 桌面贴')
         self.pinned = False
         self.folded = False
+        path = planner.store.preferences.path
+        self.position = QSettings(str(path.with_name('desk.ini')), QSettings.IniFormat) if path else None
+        self.anchor = self.position.value('anchor') if self.position is not None else None
+        self.press_pos = None
+        self.dragging = False
+        self.hover = QTimer(self)
+        self.hover.setSingleShot(True)
+        self.hover.timeout.connect(self.expand)
         self.project = '全部'
         self.root = QVBoxLayout(self)
         self.root.setContentsMargins(0, 0, 0, 0)
         self.root.setSpacing(0)
-        self.handle = button('', self.expand, 'primary')
-        self.handle.setFixedSize(44, 118)
-        self.handle.setAccessibleName('展开拾周')
-        self.handle.setStyleSheet('QPushButton#primary {padding:0; border-radius:12px;}')
-        handle_line = QVBoxLayout(self.handle)
-        handle_line.setContentsMargins(0, 10, 0, 10)
-        handle_line.setSpacing(3)
-        mark = label('')
-        mark.setPixmap(icon(0xe73e, '#ffffff').pixmap(QSize(34, 34)))
-        name = label('拾\n周')
-        name.setStyleSheet('font-weight:bold; font-size:18px; color:white;')
-        for item in (mark, name):
-            item.setAttribute(Qt.WA_TransparentForMouseEvents)
-            item.setAlignment(Qt.AlignCenter)
-            handle_line.addWidget(item)
+        self.handle = DeskPet()
+        self.handle.clicked.connect(self.expand)
+        self.handle.setCursor(Qt.OpenHandCursor)
+        self.handle.installEventFilter(self)
         self.root.addWidget(self.handle)
         self.handle.hide()
         self.panel = None
         self.timer = QTimer(self)
-        self.timer.setInterval(950)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.fold)
 
@@ -665,7 +689,7 @@ class Desk(QWidget):
         day = self.day
         is_today = day == self.planner.today
         title = '{}年{}月{}日  周{}'.format(day.year, day.month, day.day, WEEK[day.weekday()])
-        self.handle.setToolTip('展开拾周 · ' + title)
+        self.handle.setToolTip('拖到左右边缘探头，悬停或点击展开 · ' + title)
         banner, rows = box(margin=10, gap=5, name='deskHeader')
         tools, top = box(True, gap=6)
         rows.addWidget(tools)
@@ -677,9 +701,15 @@ class Desk(QWidget):
         top.addWidget(clock, 1)
         top.addWidget(button('今天' if is_today else '回今天', lambda: self.select_day(self.planner.today), 'deskAction'))
         top.addWidget(button('取消固定' if self.pinned else '固定', self.pin, 'deskAction'))
-        top.addWidget(button('隐藏', self.hide, 'deskAction'))
+        hide_button = button('隐藏', self.collapse, 'deskAction')
+        hide_button.setToolTip('收回悬浮球，移入或点击可重新展开')
+        top.addWidget(hide_button)
         navigation, dates = box(True, gap=6)
         rows.addWidget(navigation)
+        banner.setCursor(Qt.OpenHandCursor)
+        banner.setToolTip('按住拖动桌面贴')
+        for grip in (banner, tools, calendar_icon, clock, navigation):
+            grip.installEventFilter(self)
         dates.addWidget(self.day_arrow('前一天', 0xe76b, -DAY, day > date.min))
         picker = button(title + '  ▾', self.pick_day, 'deskAction')
         picker.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -715,6 +745,12 @@ class Desk(QWidget):
         line.addWidget(button('主窗口 ↗', self.planner.open_main, 'small'))
         layout.addWidget(strip)
         self.panel.setVisible(not self.folded)
+
+    def reveal_task(self, key):
+        view = self.panel.findChild(ListScroll, 'desk')
+        row = view.findChild(QWidget, 'desk-task-{}'.format(key))
+        if row is not None:
+            view.reveal(row)
 
     def day_arrow(self, name, glyph, offset, enabled):
         arrow = button('', lambda: self.select_day(self.day + offset), 'deskAction', glyph)
@@ -800,37 +836,116 @@ class Desk(QWidget):
         self.pinned = not self.pinned
         self.render()
 
-    def place(self):
-        screen = QApplication.primaryScreen().availableGeometry()
+    def place(self, pointer=None):
+        target = pointer if pointer is not None else self.anchor
+        screen = QApplication.screenAt(target) if isinstance(target, QPoint) else None
+        area = (screen or QApplication.primaryScreen()).availableGeometry()
         if self.folded:
+            side = 0
+            if pointer is None and screen:
+                if self.anchor.x() == area.left():
+                    side = -1
+                elif self.anchor.x() == area.right():
+                    side = 1
+            self.handle.set_side(side)
             self.setFixedSize(self.handle.size())
         else:
-            self.setFixedSize(406, min(screen.height()-30, 600))
-        self.move(screen.right()+1-self.width(), screen.center().y()-self.height()//2)
+            self.setFixedSize(min(406, area.width()), min(area.height()-30, 600))
+        if pointer is not None:
+            origin = pointer - self.grab_offset
+        elif screen:
+            origin = self.anchor - self.rect().center()
+        else:
+            inset = 24 if self.folded else 0
+            origin = QPoint(area.right()+1-self.width()-inset, area.center().y() - self.rect().center().y())
+        self.move(max(area.left(), min(origin.x(), area.right()+1-self.width())),
+                  max(area.top(), min(origin.y(), area.bottom()+1-self.height())))
+        if pointer is not None:
+            self.anchor = self.geometry().center()
+            if self.x() - area.left() <= 14:
+                self.anchor.setX(area.left())
+            elif area.right() - self.geometry().right() <= 14:
+                self.anchor.setX(area.right())
+
+    def eventFilter(self, grip, event):
+        kind = event.type()
+        if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self.hover.stop()
+            self.timer.stop()
+            if grip is self.handle:
+                self.handle.rest()
+            self.press_pos = event.globalPos()
+            self.grab_offset = self.press_pos - self.pos()
+            if grip is self.handle and self.handle.side == 1:
+                self.grab_offset.setX(self.grab_offset.x() + self.handle.size_full - self.width())
+            self.dragging = False
+            grip.setCursor(Qt.ClosedHandCursor)
+            return True
+        if self.press_pos is None:
+            return False
+        released = kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton
+        if not released and kind != QEvent.MouseMove:
+            return False
+        pointer = event.globalPos()
+        if (pointer - self.press_pos).manhattanLength() >= QApplication.startDragDistance():
+            self.dragging = True
+        if self.dragging:
+            self.place(pointer)
+        if released:
+            self.press_pos = None
+            grip.setCursor(Qt.OpenHandCursor)
+            if self.dragging:
+                if self.folded:
+                    self.place()
+                    self.handle.sway()
+                if self.position is not None:
+                    self.position.setValue('anchor', self.anchor)
+                    self.position.sync()
+            elif grip is self.handle:
+                self.expand()
+            self.dragging = False
+        return True
 
     def expand(self):
+        self.hover.stop()
         self.timer.stop()
         self.folded = False
         self.handle.hide()
-        self.panel.show()
         self.place()
+        self.panel.show()
 
     def fold(self):
-        if self.pinned or not self.isVisible() or self.geometry().contains(QCursor.pos()):
+        self.timer.stop()
+        if (self.press_pos is not None or self.folded or self.pinned or not self.isVisible()
+                or self.geometry().contains(QCursor.pos())):
             return
         if QApplication.activeModalWidget() or QApplication.activePopupWidget():
-            self.timer.start()
+            self.timer.start(60)
             return
+        self.collapse()
+
+    def collapse(self):
+        self.timer.stop()
         self.folded = True
         self.panel.hide()
         self.handle.show()
         self.place()
 
     def enterEvent(self, event):
-        self.expand()
+        self.timer.stop()
+        if self.folded and self.press_pos is None:
+            self.hover.start(300)
 
     def leaveEvent(self, event):
-        self.timer.start()
+        self.hover.stop()
+        self.fold()
+
+    def hideEvent(self, event):
+        self.hover.stop()
+        self.timer.stop()
+        self.press_pos = None
+        self.dragging = False
+        super().hideEvent(event)
 
     def toggle_visible(self):
         if self.isVisible():

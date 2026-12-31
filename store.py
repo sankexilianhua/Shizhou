@@ -384,6 +384,7 @@ class Store:
         today = date.today().isoformat()
         focus = max(first, min(last, today)) if start else today
         rows = self.rows("SELECT * FROM items WHERE type='task' ORDER BY day,id")
+        titles = {row['id']: row['title'] for row in rows if not row['parent']}
         checks, skips, children, history = (defaultdict(factory) for factory in (dict, set, list, list))
         for entry in self.rows('SELECT * FROM task_checks'):
             checks[entry['item']][entry['day']] = entry['checked_on']
@@ -431,7 +432,7 @@ class Store:
             child_done = sum(target in checks[child['id']] if planned(child, target) or historical
                              or self._contains(history[child['id']], target)
                              else bool(child['done']) for child in family)
-            result.append(dict(row, target=target, day_done=target in checks[key],
+            result.append(dict(row, parent_title=titles.get(row['parent']), target=target, day_done=target in checks[key],
                                skipped=target in skips[key], checks=checks[key], skips=skips[key],
                                ranges=ranges, history_ranges=tuple(history[key]), historical=historical,
                                missed_days=tuple(missed), child_count=len(family), child_done=child_done,

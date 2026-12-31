@@ -1,7 +1,9 @@
 from datetime import date
+from math import pi, sin
 
-from PyQt5.QtCore import Qt, QTime, QSize, QTimer
-from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PyQt5.QtCore import QEasingCurve, QRectF, Qt, QTime, QTimeLine, QSize, QTimer
+from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
+from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QFrame, QHBoxLayout,
                              QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                              QScrollArea, QSizePolicy, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
@@ -57,6 +59,129 @@ QMenu { background:white; padding:4px; }
 QMenu::item { padding:8px 20px; }
 QMenu::item:selected { background:#e4f2ea; }
 '''
+
+
+BELL_TEMPLATE = b'''
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'>
+<defs>
+ <radialGradient id='gold' cx='0.37' cy='0.30' r='0.74'>
+  <stop stop-color='#fff5a1'/><stop offset='.47' stop-color='#ffda55'/><stop offset='.82' stop-color='#ffb12b'/><stop offset='1' stop-color='#ef8123'/>
+ </radialGradient>
+ <linearGradient id='blue' x1='0' y1='0' x2='0.3' y2='1'>
+  <stop stop-color='#648eff'/><stop offset='.46' stop-color='#355de1'/><stop offset='1' stop-color='#192f99'/>
+ </linearGradient>
+ <linearGradient id='wool' x1='0' y1='0' x2='0' y2='1'>
+  <stop stop-color='#fff'/><stop offset='.6' stop-color='#fffef9'/><stop offset='1' stop-color='#cfdefb'/>
+ </linearGradient>
+</defs>
+<g stroke='#21274a' stroke-linejoin='round' stroke-linecap='round' stroke-width='5.4'>
+%s
+</g>
+</svg>'''
+SCARF_SVG = BELL_TEMPLATE % b'''
+ <path d='M108 73 Q64 75 49 101 Q33 128 10 115 L21 98 10 86 Q39 87 54 74 Q79 54 108 73Z' fill='url(#blue)'/>
+ <path d='M88 77 Q48 90 41 124 Q37 144 18 154 L38 159 42 177 Q76 166 77 125 Q78 95 109 86Z' fill='url(#blue)'/>
+ <path d='M34 95 Q51 88 63 81 M38 145 Q49 133 51 118' stroke='#87b1ff' stroke-width='4' fill='none'/>
+ <path d='M74 66 C57 56 63 33 82 33 C83 18 98 11 112 17 C122 1 149 5 156 22 C176 17 190 35 183 48 C198 58 189 77 175 80 L86 79Z' fill='url(#wool)'/>
+ <path d='M107 42 C93 30 107 13 120 14 C144 11 154 39 134 47 C124 51 116 43 120 36' fill='url(#wool)' stroke-width='4.3'/>
+ <path d='M65 58 Q71 48 84 51 Q131 64 179 49 Q193 45 197 61 Q203 78 184 85 Q129 106 73 85 Q56 78 65 58Z' fill='url(#blue)'/>
+ <path d='M79 60 Q127 73 181 57' stroke='#8db9ff' stroke-width='4' fill='none'/>
+'''
+BELL_SVG = BELL_TEMPLATE % b'''
+ <path d='M112 89 L112 78 C112 61 145 60 146 78 L146 92 L135 94 L135 80 Q130 73 124 80 L124 94Z' fill='#ffc444' stroke-width='4.6'/>
+ <circle cx='130' cy='153' r='74' fill='url(#gold)'/>
+ <path d='M68 170 C80 203 116 218 153 207 Q181 199 196 166 C187 212 135 237 95 211 Q74 198 68 170Z' stroke='none' fill='#ffdf60'/>
+ <path d='M68 144 C73 107 103 87 133 88' stroke='#fff4a5' stroke-width='5' fill='none'/>
+ <path d='M169 103 Q188 116 191 140' stroke='#fff0a1' stroke-width='4.5' fill='none'/>
+ <ellipse cx='95' cy='120' rx='15' ry='11' fill='#fffef3' stroke='none' transform='rotate(-36 95 120)'/>
+ <circle cx='79' cy='143' r='5.3' fill='#fffef3' stroke='none'/>
+ <path d='M133 162 L133 224' fill='none' stroke='#cc7420' stroke-width='10'/>
+ <circle cx='131' cy='160' r='21' fill='#ec9223' stroke='none'/>
+ <path d='M130 160 L130 225' fill='none' stroke='#2a2330' stroke-width='7.2'/>
+ <circle cx='130' cy='157' r='19' fill='#292434' stroke='none'/>
+ <path d='M118 154 Q122 144 134 146' stroke='#554455' stroke-width='3.8' fill='none'/>
+'''
+
+
+class DeskPet(QPushButton):
+    size_full = 80
+    peek_width = 48
+
+    def __init__(self):
+        super().__init__()
+        self.setAccessibleName('展开拾周')
+        self.scarf = QSvgRenderer(SCARF_SVG, self)
+        self.bell = QSvgRenderer(BELL_SVG, self)
+        self.swing = QTimeLine(1200, self)
+        self.swing.setEasingCurve(QEasingCurve.Linear)
+        self.swing.setUpdateInterval(32)
+        self.swing.valueChanged.connect(lambda value: self.update())
+        self.idle = QTimer(self)
+        self.idle.setSingleShot(True)
+        self.idle.setInterval(12000)
+        self.idle.timeout.connect(self.sway)
+        self.swing.finished.connect(self.idle.start)
+        self.set_side(0)
+
+    def sway(self):
+        if self.isVisible():
+            self.idle.stop()
+            self.swing.start()
+
+    def rest(self):
+        self.idle.stop()
+        self.swing.stop()
+        self.swing.setCurrentTime(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sway()
+
+    def hideEvent(self, event):
+        self.rest()
+        super().hideEvent(event)
+
+    def set_side(self, side):
+        self.side = side
+        self.setFixedSize(self.peek_width if side else self.size_full, self.size_full)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        if self.side == 1:
+            painter.translate(self.width(), 0)
+            painter.scale(-1, 1)
+        phase = self.swing.currentValue()
+        angle = 12 * sin(5 * pi * phase) * (1 - phase) ** 2
+        painter.translate(min(angle, 0) * (0.44 if self.side else 0.19), -max(angle, 0) * 0.1)
+        if self.side:
+            painter.translate(10.6, 42.2)
+            painter.rotate(-29)
+            radius = 44.1
+        else:
+            painter.translate(44.4, 41.6)
+            painter.rotate(-10)
+            radius = 42.8
+        painter.scale(radius / 120, radius / 120)
+        painter.translate(-120, -120)
+        bounds = QRectF(0, 0, 240, 240)
+        self.scarf.render(painter, bounds)
+        painter.translate(130, 78)
+        painter.rotate(angle)
+        painter.translate(-130, -78)
+        self.bell.render(painter, bounds)
+        if 0.42 < phase < 0.86:
+            shine = sin(pi * (phase - 0.42) / 0.44) ** 2
+            painter.translate(169, 123)
+            painter.scale(shine, shine)
+            star = QPainterPath()
+            star.moveTo(0, -24)
+            star.quadTo(2, -3, 18, 0)
+            star.quadTo(2, 3, 0, 24)
+            star.quadTo(-2, 3, -18, 0)
+            star.quadTo(-2, -3, 0, -24)
+            painter.fillPath(star, QColor('#fffef3'))
 
 
 def icon(code, color='#d5eae5', logo=False):
@@ -138,6 +263,7 @@ class Elided(QPushButton):
 
 class ListScroll(QScrollArea):
     pending_position = None
+    pending_row = None
 
     def position(self):
         if self.pending_position is not None:
@@ -150,11 +276,20 @@ class ListScroll(QScrollArea):
         else:
             self.pending_position = position
 
+    def reveal(self, row):
+        if self.isVisible():
+            self.ensureWidgetVisible(row, 0, 6)
+        else:
+            self.pending_row = row
+
     def showEvent(self, event):
         super().showEvent(event)
         if self.pending_position is not None:
             self.verticalScrollBar().setValue(self.pending_position)
             self.pending_position = None
+        if self.pending_row is not None:
+            self.ensureWidgetVisible(self.pending_row, 0, 6)
+            self.pending_row = None
 
 
 def scroll(layout, name):
@@ -208,6 +343,7 @@ class Editor(QDialog):
     def __init__(self, owner, store, category, day, row=None, parent=None):
         super().__init__(owner)
         self.store, self.category, self.row, self.parent_key = store, category, row, parent
+        self.saved_key = None
         self.setWindowTitle(('编辑' if row else '新建') + ('子任务' if parent else LABELS[category]))
         self.setMinimumWidth(410)
         layout = QVBoxLayout(self)
@@ -334,9 +470,10 @@ class Editor(QDialog):
         end_day = self.end_day.date().toPyDate() if self.category == 'task' else None
         if self.row and not self.row['end_day'] and start == end_day and self.row['day'] == start.isoformat():
             end_day = None
-        self.store.save(self.category, title, start, self.area.currentText(), clock,
-                        kind, self.parent_key, self.row['id'] if self.row else None, project,
-                        new_projects=[project] if project in self.new_projects else (), end_day=end_day)
+        self.saved_key = self.store.save(
+            self.category, title, start, self.area.currentText(), clock, kind, self.parent_key,
+            self.row['id'] if self.row else None, project,
+            new_projects=[project] if project in self.new_projects else (), end_day=end_day)
         self.accept()
 
     def remove(self):

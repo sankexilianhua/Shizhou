@@ -2,7 +2,7 @@ Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "x64.nsh"
-!define VERSION "0.1.1"
+!define VERSION "0.1.2"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Shizhou"
 Var PreviousDir
 Var DirectoryHint
